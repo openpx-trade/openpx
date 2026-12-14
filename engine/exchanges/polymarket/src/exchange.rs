@@ -183,6 +183,7 @@ pub struct Polymarket {
 
 impl Polymarket {
     pub fn new(config: PolymarketConfig) -> Result<Self, PolymarketError> {
+        let _ = resolve_builder_code(config.builder_code.as_deref())?;
         let client = HttpClient::new(&config)?;
         let rate_limiter = Arc::new(Mutex::new(RateLimiter::new(
             config.base.rate_limit_per_second,
@@ -313,6 +314,13 @@ impl Polymarket {
             .await
     }
 
+    fn build_sdk_config(&self) -> Result<SdkConfig, PolymarketError> {
+        match resolve_builder_code(self.config.builder_code.as_deref())? {
+            Some(code) => Ok(SdkConfig::builder().builder_code(code).build()),
+            None => Ok(SdkConfig::builder().build()),
+        }
+    }
+
     /// Core initialization: derive CLOB credentials + authenticate the SDK client.
     async fn init_sdk_state_inner(&self) -> Result<SdkState, PolymarketError> {
         use polymarket_client_sdk_v2::auth::{Credentials, ExposeSecret};
@@ -322,7 +330,7 @@ impl Polymarket {
             .as_ref()
             .ok_or_else(|| PolymarketError::Auth("private key required for trading".into()))?;
 
-        let unauth_client = SdkClient::new(&self.config.clob_url, SdkConfig::builder().build())
+        let unauth_client = SdkClient::new(&self.config.clob_url, self.build_sdk_config()?)
             .map_err(PolymarketError::from)?;
 
         // Use pre-set API credentials if available, otherwise derive from Polymarket
@@ -424,7 +432,7 @@ impl Polymarket {
             chain_id: Some(POLYGON),
         };
 
-        let unauth_client = SdkClient::new(&self.config.clob_url, SdkConfig::builder().build())
+        let unauth_client = SdkClient::new(&self.config.clob_url, self.build_sdk_config()?)
             .map_err(PolymarketError::from)?;
 
         let mut builder = unauth_client
@@ -2780,6 +2788,29 @@ fn parse_polymarket_book(v: &serde_json::Value) -> Option<Orderbook> {
     })
 }
 
+fn resolve_builder_code(raw: Option<&str>) -> Result<Option<B256>, PolymarketError> {
+    let Some(trimmed) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    let hex_str = trimmed
+        .strip_prefix("0x")
+        .or_else(|| trimmed.strip_prefix("0X"))
+        .ok_or_else(|| {
+            PolymarketError::Config(format!(
+                "invalid builder_code {raw:?}: expected 0x-prefixed 32-byte (64 hex chars) bytes32 value"
+            ))
+        })?;
+    if hex_str.len() != 64 || !hex_str.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(PolymarketError::Config(format!(
+            "invalid builder_code {raw:?}: expected 0x-prefixed 32-byte (64 hex chars) bytes32 value"
+        )));
+    }
+    let normalized = format!("0x{hex_str}");
+    B256::from_str(&normalized)
+        .map(Some)
+        .map_err(|e| PolymarketError::Config(format!("invalid builder_code: {e}")))
+}
+
 #[cfg(test)]
 mod tests {
     use super::{parse_polymarket_event, parse_polymarket_series};
@@ -2924,5 +2955,39 @@ mod tests {
         let threshold = 1_000_000_000_000i64;
         let dt_threshold = normalize_timestamp(threshold).unwrap();
         assert_eq!(dt_threshold.timestamp(), 1_000_000_000);
+    }
+
+    #[test]
+    fn resolve_builder_code_handles_default_valid_and_invalid_inputs() {
+        use super::{Polymarket, PolymarketConfig, PolymarketError};
+
+        assert_eq!(super::resolve_builder_code(None).unwrap(), None);
+        assert_eq!(super::resolve_builder_code(Some("   ")).unwrap(), None);
+
+        let lower = "0x0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        let upper_ws = "  0X0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF \n";
+        let parsed = super::resolve_builder_code(Some(lower)).unwrap().unwrap();
+        assert_eq!(
+            super::resolve_builder_code(Some(upper_ws)).unwrap(),
+            Some(parsed)
+        );
+
+        let ex_ok = Polymarket::new(PolymarketConfig::new().with_builder_code(lower)).unwrap();
+        assert!(ex_ok.build_sdk_config().is_ok());
+
+        for bad in [
+            "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            "0x1234",
+            "0x1111111111111111111111111111111111111111",
+            "0xzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
+        ] {
+            assert!(
+                matches!(
+                    Polymarket::new(PolymarketConfig::new().with_builder_code(bad)),
+                    Err(PolymarketError::Config(_))
+                ),
+                "expected Config error for {bad:?}"
+            );
+        }
     }
 }
