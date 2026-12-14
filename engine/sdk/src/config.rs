@@ -127,6 +127,9 @@ pub fn parse_polymarket(config: &Value) -> Result<PolymarketConfig, OpenPxError>
     if let Some(v) = get_str(obj, "polygon_rpc_url") {
         cfg = cfg.with_polygon_rpc(v);
     }
+    if let Some(v) = get_str(obj, "builder_code") {
+        cfg = cfg.with_builder_code(v);
+    }
     if let Some(v) = get_bool(obj, "verbose") {
         cfg = cfg.with_verbose(v);
     }
@@ -197,5 +200,16 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(cfg.signature_type, PolymarketSignatureType::Proxy);
+        assert!(cfg.builder_code.is_none());
+    }
+
+    #[test]
+    fn polymarket_parses_optional_builder_code() {
+        let code = "0x0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        let cfg = parse_polymarket(&json!({
+            "builder_code": code,
+        }))
+        .unwrap();
+        assert_eq!(cfg.builder_code.as_deref(), Some(code));
     }
 }

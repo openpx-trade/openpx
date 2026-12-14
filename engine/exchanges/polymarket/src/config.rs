@@ -53,6 +53,9 @@ pub struct PolymarketConfig {
     pub builder_secret: Option<String>,
     /// Builder API passphrase (POLY_BUILDER_PASSPHRASE header)
     pub builder_passphrase: Option<String>,
+    /// Optional 0x-prefixed 32-byte (`bytes32`) CLOB V2 builder attribution code
+    /// (`Order.builder`), defaulting to `None` (unattributed).
+    pub builder_code: Option<String>,
 }
 
 impl Default for PolymarketConfig {
@@ -76,6 +79,7 @@ impl Default for PolymarketConfig {
             builder_api_key: None,
             builder_secret: None,
             builder_passphrase: None,
+            builder_code: None,
         }
     }
 }
@@ -157,6 +161,34 @@ impl PolymarketConfig {
         }
     }
 
+    /// Set an optional `0x`-prefixed 32-byte (`bytes32`) CLOB V2 builder attribution code.
+    pub fn with_builder_code(mut self, code: impl Into<String>) -> Self {
+        let code = code.into();
+        if code.trim().is_empty() {
+            self.builder_code = None;
+        } else {
+            self.builder_code = Some(code);
+        }
+        self
+    }
+
+    /// Load optional CLOB V2 `bytes32` builder attribution code from `POLYMARKET_BUILDER_CODE`
+    /// (falling back to `POLY_BUILDER_CODE`) if set and non-empty.
+    pub fn with_builder_code_from_env(self) -> Self {
+        let from_env = std::env::var("POLYMARKET_BUILDER_CODE")
+            .ok()
+            .filter(|v| !v.trim().is_empty())
+            .or_else(|| {
+                std::env::var("POLY_BUILDER_CODE")
+                    .ok()
+                    .filter(|v| !v.trim().is_empty())
+            });
+        match from_env {
+            Some(code) => self.with_builder_code(code),
+            None => self,
+        }
+    }
+
     pub fn has_api_credentials(&self) -> bool {
         self.api_key.is_some() && self.api_secret.is_some() && self.api_passphrase.is_some()
     }
@@ -215,5 +247,18 @@ mod tests {
                 "expected {s:?} → Eoa"
             );
         }
+    }
+
+    #[test]
+    fn builder_code_defaults_to_none_and_accepts_explicit_value() {
+        let default_cfg = PolymarketConfig::default();
+        assert!(default_cfg.builder_code.is_none());
+
+        let blank_cfg = PolymarketConfig::new().with_builder_code("   ");
+        assert!(blank_cfg.builder_code.is_none());
+
+        let code = "0x0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        let with_code = PolymarketConfig::new().with_builder_code(code);
+        assert_eq!(with_code.builder_code.as_deref(), Some(code));
     }
 }
